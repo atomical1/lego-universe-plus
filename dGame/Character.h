@@ -4,6 +4,8 @@
 #include "dCommonVars.h"
 #include <vector>
 #include "tinyxml2.h"
+#include "dPlus/Checkpoints.h"
+#include "dPlus/Rewards.h"
 #include <unordered_map>
 #include <map>
 
@@ -11,6 +13,7 @@
 #include "NiQuaternion.h"
 #include "ePermissionMap.h"
 
+namespace Plus { struct Fitting; struct Delivery; }
 class User;
 struct Packet;
 class Entity;
@@ -29,8 +32,14 @@ public:
 	/**
 	 * Write the current m_Doc to the database for saving.
 	 */
-	void WriteToDatabase();
+	bool WriteToDatabase();
+	Plus::Settlement CommitPlusReward(Plus::Award event, int native = 0);
+	Plus::Settlement ReservePlusFitting(const Plus::Fitting& choice);
+	Plus::Settlement ConfirmPlusFitting(const Plus::Delivery& evidence);
 	void SaveXMLToDatabase();
+	// Stage trusted encounter evidence for the next normal save, never a payout.
+	Plus::Result StageFreightEvent(Plus::Event event);
+	bool SavePilotCheckpoint(const tinyxml2::XMLElement& checkpoint);
 	void UpdateFromDatabase();
 
 	void SaveXmlRespawnCheckpoints();
@@ -593,6 +602,8 @@ private:
 	/**
 	 * The XML data for this character, stored as string
 	 */
+	template<class Stage> Plus::Settlement CommitPlusChange(Stage stage);
+	void PrepareCharacterSnapshot();
 	std::string m_XMLData;
 
 	/**

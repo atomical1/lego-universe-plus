@@ -20,7 +20,7 @@ private:
 	static void StartPlayingInstrument(Entity* self, Entity* player);
 	static void StopPlayingInstrument(Entity* self, Entity* player);
 	static void EquipInstruments(Entity* self, Entity* player);
-	static void UnEquipInstruments(Entity* self, Entity* player);
+	static void Cleanup(Entity* self, Entity* player);
 	static void RepositionPlayer(Entity* self, Entity* player);
 	static InstrumentLot GetInstrumentLot(Entity* self);
 

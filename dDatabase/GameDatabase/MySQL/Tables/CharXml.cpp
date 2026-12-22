@@ -14,6 +14,11 @@ void MySQLDatabase::UpdateCharacterXml(const LWOOBJID charId, const std::string_
 	ExecuteUpdate("UPDATE charxml SET xml_data = ? WHERE id = ?;", lxfml, charId);
 }
 
+bool MySQLDatabase::CompareAndSetXml(LWOOBJID id, const std::string& expected, const std::string& replacement) {
+	return ExecuteUpdate("UPDATE charxml SET xml_data = ? WHERE id = ? AND BINARY xml_data = BINARY ?;",
+		replacement, id, expected) == 1;
+}
+
 void MySQLDatabase::InsertCharacterXml(const LWOOBJID characterId, const std::string_view lxfml) {
 	ExecuteInsert("INSERT INTO `charxml` (`id`, `xml_data`) VALUES (?,?)", characterId, lxfml);
 }

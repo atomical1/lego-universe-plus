@@ -6,6 +6,12 @@
 
 
 #include "SlashCommandHandler.h"
+#include "dPlus/LiveConcert.h"
+#include "dPlus/LiveWall.h"
+#include "dPlus/Board.h"
+#include "dPlus/LivePilot.h"
+#include "dPlus/Worlds.h"
+#include "dPlus/LiveSpar.h"
 
 #include <iomanip>
 #include <ranges>
@@ -169,6 +175,12 @@ void SlashCommandHandler::SendAnnouncement(const std::string& title, const std::
 }
 
 void SlashCommandHandler::Startup() {
+	Plus::LiveConcert::Register();
+	Plus::LiveWall::Register();
+	Plus::Board::Register();
+	Plus::LivePilot::Register();
+	Plus::Spar::Register();
+	Plus::Worlds::Register();
 	// Register Dev Commands
 	Command SetGMLevelCommand{
 		.help = "Change the GM level of your character",

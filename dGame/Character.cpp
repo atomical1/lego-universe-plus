@@ -1,4 +1,11 @@
 #include "Character.h"
+#include "dPlus/Vouchers.h"
+#include "dPlus/SaveSection.h"
+#include "dPlus/Worlds.h"
+#include "Mail.h"
+#include "eLootSourceType.h"
+#include "dConfig.h"
+#include "CharacterComponent.h"
 #include "User.h"
 #include "Database.h"
 #include "GeneralUtils.h"
@@ -238,6 +245,11 @@ void Character::SetBuildMode(bool buildMode) {
 	controller->OnFireEventServerSide(m_OurEntity, buildMode ? "OnBuildModeEnter" : "OnBuildModeLeave");
 }
 
+Plus::Result Character::StageFreightEvent(Plus::Event event) {
+	const bool enabled = Game::config && Game::config->GetValue("plus_freight_checkpoints") == "1";
+	return Plus::Apply(m_Doc, event, enabled);
+}
+
 void Character::SaveXMLToDatabase() {
 	// Check that we can actually _save_ before saving
 	if (!m_OurEntity) {
@@ -247,7 +259,17 @@ void Character::SaveXMLToDatabase() {
 
 	//For metrics, we'll record the time it took to save:
 	auto start = std::chrono::system_clock::now();
+	PrepareCharacterSnapshot();
+	if (!WriteToDatabase()) {
+		LOG("Character %llu save conflict. Reload required.", GetID());
+		return;
+	}
+	auto end = std::chrono::system_clock::now();
+	std::chrono::duration<double> elapsed = end - start;
+	LOG("%llu:%s Saved character to Database in: %fs", this->GetID(), this->GetName().c_str(), elapsed.count());
+}
 
+void Character::PrepareCharacterSnapshot() {
 	tinyxml2::XMLElement* character = m_Doc.FirstChildElement("obj")->FirstChildElement("char");
 	if (character) {
 		character->SetAttribute("gm", static_cast<uint32_t>(m_GMLevel));
@@ -305,13 +327,6 @@ void Character::SaveXMLToDatabase() {
 	SaveXmlRespawnCheckpoints();
 
 	m_OurEntity->UpdateXMLDoc(m_Doc);
-
-	WriteToDatabase();
-
-	//For metrics, log the time it took to save:
-	auto end = std::chrono::system_clock::now();
-	std::chrono::duration<double> elapsed = end - start;
-	LOG("%llu:%s Saved character to Database in: %fs", this->GetID(), this->GetName().c_str(), elapsed.count());
 }
 
 void Character::SetIsNewLogin() {
@@ -331,16 +346,188 @@ void Character::SetIsNewLogin() {
 	}
 }
 
-void Character::WriteToDatabase() {
-	//Dump our xml into m_XMLData:
-	tinyxml2::XMLPrinter printer(0, true, 0);
+namespace {
+	bool RewardTesting() {
+		return Game::config && Game::config->GetValue("plus_reward_test_mode") == "1";
+	}
+}
+
+bool Character::WriteToDatabase() {
+	tinyxml2::XMLPrinter printer(nullptr, true);
 	m_Doc.Print(&printer);
+	std::string next = printer.CStr();
+	// Check every writer on a test server, even sessions predating enrollment.
+	const auto* plus = m_Doc.RootElement() ? m_Doc.RootElement()->FirstChildElement("plus") : nullptr;
+	if (RewardTesting() || Plus::Worlds::Enabled() || (plus && (plus->FirstChildElement("rewards") || plus->FirstChildElement("NS01") || plus->FirstChildElement("AG03Practice") ||
+		plus->FirstChildElement("pilotPractice")))) {
+		if (next == m_XMLData) return Database::Get()->GetCharacterXml(m_ID) == next;
+		if (!Database::Get()->CompareAndSetXml(m_ID, m_XMLData, next)) return false;
+	} else {
+		Database::Get()->UpdateCharacterXml(m_ID, next);
+	}
+	m_XMLData = std::move(next);
+	return true;
+}
 
-	// Update the xml on the character for future use if needed
-	m_XMLData = printer.CStr();
+bool Character::SavePilotCheckpoint(const tinyxml2::XMLElement& checkpoint) {
+	if (!m_OurEntity || !Game::config || !Plus::Save::Compatible(m_Doc) ||
+		m_XMLData.empty() || !Database::Get()->GetAutoCommit()) return false;
+	const std::string_view key(checkpoint.Name());
+	const bool concert = key == "NS01" && Game::config->GetValue("plus_concert") == "1";
+	const bool practice = (key == "AG03Practice" && Game::config->GetValue("plus_wall") == "1") ||
+		(key == "pilotPractice" && Game::config->GetValue("plus_pilot") == "1");
+	const bool live = Plus::Worlds::Enabled() && !practice;
+	if (!practice && !concert && !live) return false;
 
-	//Finally, save to db:
-	Database::Get()->UpdateCharacterXml(m_ID, m_XMLData);
+	PrepareCharacterSnapshot();
+	tinyxml2::XMLDocument candidate;
+	m_Doc.DeepCopy(&candidate);
+	Plus::Worlds::Grant grant;
+	if (live && !Plus::Worlds::Stage(candidate, m_OurEntity, checkpoint, grant)) return false;
+	auto* plus = Plus::Save::Section(candidate);
+	if (key != "flight" && key != "plusFittingRequest") {
+		if (auto* old = plus->FirstChildElement(checkpoint.Name())) {
+			if (old->NextSiblingElement(checkpoint.Name())) return false;
+			plus->DeleteChild(old);
+		}
+		plus->InsertEndChild(checkpoint.DeepClone(&candidate));
+	}
+
+	auto* component = m_OurEntity->GetComponent<CharacterComponent>();
+	if (!grant.reason.empty() && !component) return false;
+	MailInfo letter{};
+	const bool withMail = grant.tokens || grant.item;
+	if (withMail) {
+		letter.senderUsername = "Nexus Dispatch";
+		letter.senderId = LWOOBJID_EMPTY;
+		letter.recipient = GetName();
+		letter.receiverId = m_ID;
+		letter.subject = "Expedition " + grant.reason;
+		letter.itemLOT = grant.item;
+		letter.itemCount = 1;
+		letter.body = grant.item == 11632 ? "The dock crew sent a construction crane for your property." :
+			"The foreman salvaged a mobile drill model for your property.";
+		if (grant.rank) {
+			letter.subject = grant.reason;
+			letter.body = "Your faction fitting. Read the matching rank book before equipping this piece.";
+		}
+		if (grant.tokens) {
+			GameMessages::GetFactionTokenType token{};
+			if (!m_OurEntity->MsgGetFactionTokenType(token) || token.tokenType < 8318 || token.tokenType > 8321) return false;
+			letter.itemLOT = token.tokenType;
+			letter.itemCount = grant.tokens;
+			letter.body = "Your faction sent these tokens for completing the expedition.";
+		}
+	}
+
+	std::string next;
+	auto* db = Database::Get();
+	try {
+		// The mail, verified delivery and saved balances are one SQLite commit.
+		if (withMail) {
+			db->SetAutoCommit(false);
+			db->InsertNewMail(letter);
+			if (grant.book) {
+				letter.subject = "Faction rank book";
+				letter.body = "Use this book to unlock your new gear.";
+				letter.itemLOT = grant.book;
+				db->InsertNewMail(letter);
+			}
+			if (grant.rank) {
+				int gear = 0, books = 0;
+				for (const auto& sent : db->GetMailForPlayer(m_ID, 65535)) {
+					if (sent.itemLOT == grant.item) gear += sent.itemCount;
+					if (grant.book && sent.itemLOT == grant.book) books += sent.itemCount;
+				}
+				const Plus::Delivery observed{grant.rank, static_cast<unsigned>(grant.item),
+					static_cast<unsigned>(grant.book), 0, gear};
+				if ((grant.book && books != 1) || Plus::ConfirmFitting(candidate, observed) != Plus::Settlement::Staged) {
+					db->ExecuteCustomQuery("ROLLBACK");
+					return false;
+				}
+			}
+		}
+		tinyxml2::XMLPrinter printer(nullptr, true);
+		candidate.Print(&printer);
+		next = printer.CStr();
+		if (!db->CompareAndSetXml(m_ID, m_XMLData, next)) {
+			if (withMail) db->ExecuteCustomQuery("ROLLBACK");
+			return false;
+		}
+		if (withMail) db->Commit();
+	} catch (...) {
+		if (withMail && !db->GetAutoCommit()) db->ExecuteCustomQuery("ROLLBACK");
+		LOG("Plus checkpoint write failed for %llu", m_ID);
+		return false;
+	}
+	m_XMLData = std::move(next);
+	candidate.DeepCopy(&m_Doc);
+	if (!grant.reason.empty()) {
+		const auto* values = m_Doc.RootElement()->FirstChildElement("char");
+		const auto addr = m_OurEntity->GetSystemAddress();
+		std::string notice = "[Expeditions] " + grant.reason + " complete!";
+		if (grant.score) {
+			component->SetUScore(values->Int64Attribute("ls"));
+			GameMessages::SendModifyLEGOScore(m_OurEntity, addr, grant.score, eLootSourceType::ACTIVITY);
+			notice += " +" + std::to_string(grant.score) + " U-Score";
+		}
+		if (grant.coins) {
+			m_Coins = values->Int64Attribute("cc");
+			GameMessages::SendSetCurrency(m_OurEntity, m_Coins, 0, 0, 0, 0, true, eLootSourceType::ACTIVITY);
+			notice += " +" + std::to_string(grant.coins) + " coins";
+		}
+		if (withMail) {
+			Mail::NotificationResponse response;
+			response.status = Mail::eNotificationResponse::NewMail;
+			response.Send(addr);
+			notice += grant.book ? " Gear and rank book mailed. Read the book first." :
+				grant.rank ? " Your gear is in the mail." :
+				grant.tokens ? ". Check mail for " + std::to_string(grant.tokens) + " faction tokens." :
+				". A model is waiting in your mailbox.";
+		}
+		ChatPackets::SendSystemMessage(addr, notice);
+	}
+	return true;
+}
+
+Plus::Settlement Character::CommitPlusReward(Plus::Award event, int native) {
+	return CommitPlusChange([&](auto& doc) { return Plus::StageReward(doc, event, native); });
+}
+
+Plus::Settlement Character::ReservePlusFitting(const Plus::Fitting& choice) {
+	return CommitPlusChange([&](auto& doc) { return Plus::ReserveFitting(doc, choice); });
+}
+
+Plus::Settlement Character::ConfirmPlusFitting(const Plus::Delivery& evidence) {
+	return CommitPlusChange([&](auto& doc) { return Plus::ConfirmFitting(doc, evidence); });
+}
+
+template<class Stage>
+Plus::Settlement Character::CommitPlusChange(Stage stage) {
+	using Plus::Settlement;
+	if (!RewardTesting()) return Settlement::Disabled;
+	if (!m_OurEntity || !Database::Get()->GetAutoCommit()) return Settlement::Invalid;
+	auto* component = m_OurEntity->GetComponent<CharacterComponent>();
+	if (!component || m_XMLData.empty()) return Settlement::Invalid;
+
+	PrepareCharacterSnapshot();
+	tinyxml2::XMLDocument candidate;
+	m_Doc.DeepCopy(&candidate);
+	const auto result = stage(candidate);
+	if (result != Settlement::Staged) return result;
+
+	tinyxml2::XMLPrinter printer(nullptr, true);
+	candidate.Print(&printer);
+	std::string next = printer.CStr();
+	if (!Database::Get()->CompareAndSetXml(m_ID, m_XMLData, next)) return Settlement::Conflict;
+
+	// No balance or notification is exposed before the durable write succeeds.
+	m_XMLData = std::move(next);
+	candidate.DeepCopy(&m_Doc);
+	const auto* values = m_Doc.RootElement()->FirstChildElement("char");
+	component->SetUScore(values->Int64Attribute("ls"));
+	m_Coins = values->Int64Attribute("cc");
+	return Settlement::Committed;
 }
 
 void Character::SetPlayerFlag(const uint32_t flagId, const bool value) {

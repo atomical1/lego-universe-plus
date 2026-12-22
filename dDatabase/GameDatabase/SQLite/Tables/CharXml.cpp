@@ -14,6 +14,11 @@ void SQLiteDatabase::UpdateCharacterXml(const LWOOBJID charId, const std::string
 	ExecuteUpdate("UPDATE charxml SET xml_data = ? WHERE id = ?;", lxfml, charId);
 }
 
+bool SQLiteDatabase::CompareAndSetXml(LWOOBJID id, const std::string& expected, const std::string& replacement) {
+	return ExecuteUpdate("UPDATE charxml SET xml_data = ? WHERE id = ? AND xml_data = ? COLLATE BINARY;",
+		replacement, id, expected) == 1;
+}
+
 void SQLiteDatabase::InsertCharacterXml(const LWOOBJID characterId, const std::string_view lxfml) {
 	ExecuteInsert("INSERT INTO `charxml` (`id`, `xml_data`) VALUES (?,?)", characterId, lxfml);
 }

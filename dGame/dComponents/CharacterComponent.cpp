@@ -875,10 +875,12 @@ void CharacterComponent::AwardClaimCodes() {
 void CharacterComponent::SendToZone(LWOMAPID zoneId, LWOCLONEID cloneId) const {
 	const auto objid = m_Parent->GetObjectID();
 
-	ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, zoneId, cloneId, false, [objid](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
+	// A timed-out expedition must not redirect a player who has retried or reconnected.
+	const auto flight = m_Parent->GetVar<uint64_t>(u"plusFlight");
+	ZoneInstanceManager::Instance()->RequestZoneTransfer(Game::server, zoneId, cloneId, false, [objid, flight](bool mythranShift, uint32_t zoneID, uint32_t zoneInstance, uint32_t zoneClone, std::string serverIP, uint16_t serverPort) {
 		auto* entity = Game::entityManager->GetEntity(objid);
 
-		if (!entity) return;
+		if (!entity || (flight && entity->GetVar<uint64_t>(u"plusFlight") != flight)) return;
 
 		const auto sysAddr = entity->GetSystemAddress();
 

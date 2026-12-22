@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
 	if ((argc > 1 &&
 		(strcmp(argv[1], "--migrations-only") == 0 || strcmp(argv[1], "-m") == 0))) {
 		LOG("Migrations only flag detected.  Exiting.");
-		return EXIT_SUCCESS;
+		return FinalizeShutdown(EXIT_SUCCESS);
 	}
 
 	//If the first command line argument is -a or --account then make the user
@@ -239,7 +239,10 @@ int main(int argc, char** argv) {
 		std::string password;
 
 		std::cout << "Enter a username: ";
-		std::cin >> username;
+		if (!(std::cin >> username) || username.empty()) {
+			LOG("Account setup cancelled. A username is required.");
+			return FinalizeShutdown(EXIT_FAILURE);
+		}
 
 		const auto checkIsAdmin = []() {
 			std::string admin;
@@ -265,6 +268,10 @@ int main(int argc, char** argv) {
 				std::cin >> password;
 #endif
 
+				if (password.empty()) {
+					LOG("Password update cancelled. No password was entered.");
+					return FinalizeShutdown(EXIT_FAILURE);
+				}
 				// Regenerate hash based on new password
 				char salt[BCRYPT_HASHSIZE];
 				char hash[BCRYPT_HASHSIZE];
@@ -291,7 +298,7 @@ int main(int argc, char** argv) {
 				Database::Get()->UpdateAccountGmLevel(accountId->id, static_cast<eGameMasterLevel>(gmLevel));
 			}
 
-			return EXIT_SUCCESS;
+			return FinalizeShutdown(EXIT_SUCCESS);
 		}
 
 		//Read the password from the console without echoing it.
@@ -304,6 +311,10 @@ int main(int argc, char** argv) {
 		std::cin >> password;
 #endif
 
+		if (password.empty()) {
+			LOG("Account setup cancelled. No password was entered.");
+			return FinalizeShutdown(EXIT_FAILURE);
+		}
 		//Generate new hash for bcrypt
 		char salt[BCRYPT_HASHSIZE];
 		char hash[BCRYPT_HASHSIZE];
@@ -330,7 +341,7 @@ int main(int argc, char** argv) {
 			Database::Get()->UpdateAccountGmLevel(accountId->id, static_cast<eGameMasterLevel>(gmLevel));
 		}
 
-		return EXIT_SUCCESS;
+		return FinalizeShutdown(EXIT_SUCCESS);
 	}
 
 	Game::randomEngine = std::mt19937(time(0));

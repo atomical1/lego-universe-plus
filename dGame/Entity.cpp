@@ -1,4 +1,5 @@
 #include "dCommonVars.h"
+#include "dPlus/LivePilot.h"
 #include "Entity.h"
 #include "CDClientManager.h"
 #include "Game.h"
@@ -1531,6 +1532,7 @@ void Entity::OnMessageBoxResponse(Entity* sender, int32_t button, const std::u16
 }
 
 void Entity::OnChoiceBoxResponse(Entity* sender, int32_t button, const std::u16string& buttonIdentifier, const std::u16string& identifier) {
+	if (sender == this && IsPlayer() && Plus::LivePilot::OnChoice(this, button, buttonIdentifier, identifier)) return;
 	GetScript()->OnChoiceBoxResponse(this, sender, button, buttonIdentifier, identifier);
 }
 

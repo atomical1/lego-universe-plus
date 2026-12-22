@@ -13,6 +13,9 @@ public:
 	// Update the character xml for the given character id.
 	virtual void UpdateCharacterXml(const LWOOBJID charId, const std::string_view lxfml) = 0;
 
+	// Fail closed for adapters without atomic conditional writes.
+	virtual bool CompareAndSetXml(LWOOBJID id, const std::string& expected, const std::string& replacement) { return false; }
+
 	// Insert the character xml for the given character id.
 	virtual void InsertCharacterXml(const LWOOBJID characterId, const std::string_view lxfml) = 0;
 };

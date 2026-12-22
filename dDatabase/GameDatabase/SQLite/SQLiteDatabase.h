@@ -57,6 +57,7 @@ public:
 	void UpdateCharacterXml(const LWOOBJID characterId, const std::string_view lxfml) override;
 	std::optional<IAccounts::Info> GetAccountInfo(const std::string_view username) override;
 	void InsertNewCharacter(const ICharInfo::Info info) override;
+	bool CompareAndSetXml(LWOOBJID id, const std::string& expected, const std::string& replacement) override;
 	void InsertCharacterXml(const LWOOBJID accountId, const std::string_view lxfml) override;
 	std::vector<LWOOBJID> GetAccountCharacterIds(LWOOBJID accountId) override;
 	void DeleteCharacter(const LWOOBJID characterId) override;
